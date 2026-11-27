@@ -2977,8 +2977,9 @@ h3 {
     grid-template-columns: 2.2em minmax(0, 1fr) auto;
   }
 
+  /* 編號欄依內容寬度（.option-id 最少 2.5em）：固定 2.2em 時「#391」等三位數會蓋到名稱 */
   .fight-option {
-    grid-template-columns: 2.2em minmax(0, 1fr) 4.2em 3.2em;
+    grid-template-columns: auto minmax(0, 1fr) 4.2em 3.2em;
   }
 
   .dropdown-button {
