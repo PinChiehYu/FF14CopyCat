@@ -121,7 +121,7 @@ describe('refreshSamples', () => {
     await addParse(db, 'AAA', 1, 4, 'Paladin', 30000)
     await addParse(db, 'BBB', 1, 5, 'Paladin', 20000)
     // 死亡的樣本排除；坦克不分 MT／ST（沒有 tank_slots 也選）
-    await db.prepare("INSERT INTO sample_data VALUES ('CCC', 1, 3, '', '', '', 1, 1)").run()
+    await db.prepare("INSERT INTO sample_data VALUES ('CCC', 1, 3, '', '', '', 1, 1, 100, 101, 'Samurai')").run()
     expect(await refreshSamples(db, NOW, 4)).toBe(2)
     const rows = (await db.prepare('SELECT job, slot, tier, actor FROM average_samples ORDER BY job, actor').all<{ job: string; slot: string; tier: string; actor: number }>()).results
     // 武士：3 人 PR 100／50／0 → 100 在 top、50 在 mid（0 分以下不選），死亡的 CCC 排除
@@ -152,7 +152,11 @@ describe('refreshSamples', () => {
          (100, 101, 'Paladin', 'ST', 'top', 'DROP', 1, 9, 'p9', '泰坦', 1, 99, '7.25', 1, 0)`,
       )
       .run()
-    await db.prepare("INSERT INTO sample_data VALUES ('AAA', 1, 1, 'a', '', '', 0, 1), ('BBB', 1, 2, 'b', '', '', 0, 1), ('DROP', 1, 9, 'x', '', '', 0, 1)").run()
+    await db
+      .prepare(
+        "INSERT INTO sample_data VALUES ('AAA', 1, 1, 'a', '', '', 0, 1, 100, 101, 'Paladin'), ('BBB', 1, 2, 'b', '', '', 0, 1, 100, 101, 'Paladin'), ('DROP', 1, 9, 'x', '', '', 0, 1, 100, 101, 'Paladin')",
+      )
+      .run()
     await db.prepare("INSERT INTO sample_tiers VALUES (100, 101, 'Paladin', 'MT', 'top', 1, 1), (100, 101, 'Paladin', 'ST', 'top', 2, 1)").run()
     await refreshSamples(db, NOW)
     // 兩位都留在 top（合併成一組、不必重新預處理），換掉的 DROP 連同預處理資料刪除
@@ -174,7 +178,7 @@ describe('refreshSamples', () => {
         "INSERT INTO average_samples VALUES (100, 101, 'Samurai', '', 'top', 'OLD', 1, 9, 'p9', '泰坦', 1, 99, '7.25', 1, 0), (100, 101, 'Samurai', '', 'top', 'DIED', 1, 8, 'p8', '泰坦', 1, 99, '7.25', 1, 0)",
       )
       .run()
-    await db.prepare("INSERT INTO sample_data VALUES ('OLD', 1, 9, 'x', '', '', 0, 1), ('DIED', 1, 8, '', '', '', 2, 1)").run()
+    await db.prepare("INSERT INTO sample_data VALUES ('OLD', 1, 9, 'x', '', '', 0, 1, 100, 101, 'Samurai'), ('DIED', 1, 8, '', '', '', 2, 1, 100, 101, 'Samurai')").run()
     await refreshSamples(db, NOW)
     const left = (await db.prepare('SELECT report FROM sample_data ORDER BY report').all<{ report: string }>()).results
     expect(left).toEqual([{ report: 'DIED' }])
@@ -220,6 +224,29 @@ describe('refreshSamples', () => {
       { report: 'BBB', priority: 1 },
       { report: 'CCC', priority: 1 },
     ])
+  })
+
+  it('rotates across difficulties and bosses in index order', async () => {
+    const db = memoryDb()
+    const add = (report: string, encounter: number, difficulty: number, job: string) =>
+      db
+        .prepare(
+          "INSERT INTO parses (report, fight, actor, encounter, difficulty, job, name, server, rdps, fight_start, fight_end, report_start) VALUES (?, 1, 1, ?, ?, ?, 'p1', '泰坦', 30000, 0, 60000, 0)",
+        )
+        .bind(report, encounter, difficulty, job)
+        .run()
+    await add('A', 100, 101, 'Ninja')
+    await add('B', 100, 100, 'Bard')
+    await add('C', 99, 101, 'Samurai')
+    await add('D', 100, 100, 'Ninja')
+    const cursor = async () => (await db.prepare("SELECT value FROM crawl_state WHERE key = 'samples_cursor'").first<{ value: string }>())?.value
+    const order: (string | undefined)[] = []
+    for (let i = 0; i < 5; i++) {
+      await refreshSamples(db, NOW + i, 1)
+      order.push(await cursor())
+    }
+    // 同難度的下一個職業 → 下一個難度 → 下一個 Boss → 繞回第一組
+    expect(order).toEqual(['[99,101,"Samurai"]', '[100,100,"Bard"]', '[100,100,"Ninja"]', '[100,101,"Ninja"]', '[99,101,"Samurai"]'])
   })
 })
 
@@ -291,7 +318,15 @@ describe('processTimelines', () => {
       throw new Error('unexpected query')
     }
     await processTimelines(db, graphql, NOW)
-    expect(await db.prepare('SELECT casts, buffs, deaths FROM sample_data').first()).toEqual({ casts: '', buffs: '', deaths: 1 })
+    // 記號帶著 Boss×職業：選樣本時只讀這一組的排除記號
+    expect(await db.prepare('SELECT casts, buffs, deaths, encounter, difficulty, job FROM sample_data').first()).toEqual({
+      casts: '',
+      buffs: '',
+      deaths: 1,
+      encounter: 100,
+      difficulty: 101,
+      job: 'Samurai',
+    })
     expect((await averageSamples(db, { encounter: 100, difficulty: 101, job: 'Samurai', tier: 'top' })).samples).toEqual([])
     // 下次選樣本時排除
     await refreshSamples(db, NOW + 1)
@@ -311,7 +346,7 @@ describe('processTimelines', () => {
     expect(warn).toHaveBeenCalled()
     const stored = (await db.prepare('SELECT report, boss FROM pull_timelines').all<{ report: string; boss: string }>()).results
     expect(stored).toEqual([{ report: 'GONE', boss: '' }])
-    expect(await db.prepare("SELECT deaths FROM sample_data WHERE report = 'GONE'").first()).toEqual({ deaths: -1 })
+    expect(await db.prepare("SELECT deaths, job FROM sample_data WHERE report = 'GONE'").first()).toEqual({ deaths: -1, job: 'Samurai' })
     // 暫時失敗的留在佇列，下次再試
     expect((await db.prepare('SELECT report FROM pull_queue').all()).results).toEqual([{ report: 'BUSY' }])
   })

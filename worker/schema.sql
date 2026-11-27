@@ -147,7 +147,13 @@ CREATE TABLE IF NOT EXISTS sample_data (
   applications TEXT NOT NULL,
   deaths INTEGER NOT NULL,
   processed_at INTEGER NOT NULL,
+  -- 這位樣本的 Boss×職業：選樣本時只讀該組的排除記號。正式資料庫以 ALTER TABLE sample_data ADD COLUMN 加上
+  -- （2026-11-27；舊的列以 parses 補上）
+  encounter INTEGER,
+  difficulty INTEGER,
+  job TEXT,
   PRIMARY KEY (report, fight, actor)
 );
--- 排除的樣本（有死亡或報告已不公開；部分索引：選樣本時只讀這些列）
-CREATE INDEX IF NOT EXISTS sample_data_excluded ON sample_data (report, fight, actor) WHERE deaths != 0;
+-- 排除的樣本（有死亡或報告已不公開；部分索引：選樣本時只讀這一組的這些列）。
+-- 取代 2026-11-27 以前的 sample_data_excluded (report, fight, actor)（每次讀全部排除記號；正式資料庫以 DROP INDEX 移除）
+CREATE INDEX IF NOT EXISTS sample_data_excluded_combo ON sample_data (encounter, difficulty, job) WHERE deaths != 0;

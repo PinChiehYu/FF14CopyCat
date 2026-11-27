@@ -163,18 +163,24 @@ type Combo = { encounter: number; difficulty: number; job: string }
  * 只選本季的 Boss（CURRENT_ENCOUNTERS）：parses 也有舊副本的擊殺，依編號排序時會先輪到它們
  */
 async function nextCombo(db: DbLike, after: Combo | null): Promise<Combo | null> {
-  // 逐個 Boss 以「encounter = ? AND (difficulty, job) > (?, ?)」查：IN 搭配列值比較時 SQLite 不會用後者定位，會從頭讀起
+  // 逐個 Boss 查。不用列值比較「(difficulty, job) > (?, ?)」：SQLite 只以 difficulty 定位，再逐列讀過同職業的所有擊殺
+  // （2026-11-27 實測每次約讀 2,170 列）。改成「同難度的下一個職業」與「下一個難度的第一個職業」兩個查詢，各自以索引只讀一列
+  const select = 'SELECT encounter, difficulty, job FROM parses WHERE encounter = ?'
   const order = 'ORDER BY difficulty, job LIMIT 1'
   for (const encounter of [...CURRENT_ENCOUNTERS].sort((a, b) => a - b)) {
     if (after && encounter < after.encounter) continue
-    const next =
-      after && encounter === after.encounter
-        ? await db
-            .prepare(`SELECT encounter, difficulty, job FROM parses WHERE encounter = ? AND (difficulty, job) > (?, ?) ${order}`)
-            .bind(encounter, after.difficulty, after.job)
-            .first<Combo>()
-        : await db.prepare(`SELECT encounter, difficulty, job FROM parses WHERE encounter = ? ${order}`).bind(encounter).first<Combo>()
-    if (next) return next
+    if (after && encounter === after.encounter) {
+      const sameDifficulty = await db
+        .prepare(`${select} AND difficulty = ? AND job > ? ${order}`)
+        .bind(encounter, after.difficulty, after.job)
+        .first<Combo>()
+      if (sameDifficulty) return sameDifficulty
+      const nextDifficulty = await db.prepare(`${select} AND difficulty > ? ${order}`).bind(encounter, after.difficulty).first<Combo>()
+      if (nextDifficulty) return nextDifficulty
+      continue
+    }
+    const first = await db.prepare(`${select} ${order}`).bind(encounter).first<Combo>()
+    if (first) return first
   }
   return null
 }
@@ -207,13 +213,17 @@ export async function refreshSamples(db: DbLike, now: number, combosPerRun = COM
   if (combos.length === 0) return 0
   const currentPatch = patchAt(now).key
   const writes: StatementLike[] = []
-  // 有死亡（或報告已不公開）的不再選（部分索引 sample_data_excluded，只讀這些列）
-  const excluded = new Set(
-    (await db.prepare('SELECT report, fight, actor FROM sample_data WHERE deaths != 0').all<{ report: string; fight: number; actor: number }>()).results.map(
-      sampleKey,
-    ),
-  )
   for (const { encounter, difficulty, job } of combos) {
+    // 有死亡（或報告已不公開）的不再選：只讀這一組的排除記號（部分索引 sample_data_excluded_combo）。
+    // 以前每次讀全部排除記號（2026-11-27 約 1,000 列，隨排除增加）
+    const excluded = new Set(
+      (
+        await db
+          .prepare('SELECT report, fight, actor FROM sample_data WHERE encounter = ? AND difficulty = ? AND job = ? AND deaths != 0')
+          .bind(encounter, difficulty, job)
+          .all<{ report: string; fight: number; actor: number }>()
+      ).results.map(sampleKey),
+    )
     const rankings = await tcRankingsAbove(db, encounter, difficulty, job, TIERS.mid[0] - PR_BUFFER)
     const scope = [encounter, difficulty, job]
     const previous = (
@@ -351,13 +361,13 @@ async function pendingSamples(db: DbLike, limit: number) {
   const { results } = await db
     .prepare(
       // 同一場擊殺可能同時在兩個區間（邊界的緩衝），多取一些再去重
-      `SELECT s.report, s.fight, s.actor, p.fight_start, p.fight_end
+      `SELECT s.report, s.fight, s.actor, p.fight_start, p.fight_end, p.encounter, p.difficulty, p.job
        FROM (SELECT report, fight, actor, selected_at FROM average_samples WHERE pending = 1 ORDER BY selected_at LIMIT ?) s
        JOIN parses p USING (report, fight, actor)
        ORDER BY s.selected_at, s.report, s.fight, s.actor`,
     )
     .bind(limit * 2)
-    .all<{ report: string; fight: number; actor: number; fight_start: number; fight_end: number }>()
+    .all<{ report: string; fight: number; actor: number; fight_start: number; fight_end: number; encounter: number; difficulty: number; job: string }>()
   const unique = new Map(results.map((r) => [sampleKey(r), r]))
   return [...unique.values()].slice(0, limit)
 }
@@ -462,8 +472,10 @@ export async function processTimelines(
             ]
       writes.push(
         db
-          .prepare('INSERT OR REPLACE INTO sample_data (report, fight, actor, casts, buffs, applications, deaths, processed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-          .bind(s.report, s.fight, s.actor, casts, buffs, applications, deaths, now),
+          .prepare(
+            'INSERT OR REPLACE INTO sample_data (report, fight, actor, casts, buffs, applications, deaths, processed_at, encounter, difficulty, job) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+          )
+          .bind(s.report, s.fight, s.actor, casts, buffs, applications, deaths, now, s.encounter, s.difficulty, s.job),
         sampleDone(db, s),
       )
       result.samples++
@@ -474,8 +486,10 @@ export async function processTimelines(
       if (GONE_REPORT.test(message)) {
         writes.push(
           db
-            .prepare("INSERT OR REPLACE INTO sample_data (report, fight, actor, casts, buffs, applications, deaths, processed_at) VALUES (?, ?, ?, '', '', '', -1, ?)")
-            .bind(s.report, s.fight, s.actor, now),
+            .prepare(
+              "INSERT OR REPLACE INTO sample_data (report, fight, actor, casts, buffs, applications, deaths, processed_at, encounter, difficulty, job) VALUES (?, ?, ?, '', '', '', -1, ?, ?, ?, ?)",
+            )
+            .bind(s.report, s.fight, s.actor, now, s.encounter, s.difficulty, s.job),
           sampleDone(db, s),
         )
       }

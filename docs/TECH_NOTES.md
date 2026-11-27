@@ -585,6 +585,24 @@
 
 ## 技術變更紀錄
 
+### 2026-11-27 選樣本的兩個查詢少讀 D1
+- 原因：D1 讀取量由 10/26 的約 150 萬列／天升到 185 萬列。`wrangler d1 insights --sort-by reads` 的前幾名中，有兩個是選樣本（`refreshSamples()`，每 10 分鐘一次）可以避免的讀取：
+  - `nextCombo()` 找下一組 Boss×職業：每次約讀 2,170 列，一天 31.5 萬列。`EXPLAIN QUERY PLAN` 顯示 `(difficulty, job) > (?, ?)` 有用索引，實際上卻只以 difficulty 定位，再逐列讀過目前職業的所有擊殺。以 30 萬筆同職業擊殺實測，每次 12 ms，改寫後 0.001 ms。
+  - 讀死亡排除清單：每次讀全部排除記號，約 1,000 列，一天 17.5 萬列，隨排除增加而增加。
+- 變更：
+  - `nextCombo()` 改成兩個各自以索引只讀一列的查詢：「同難度、`job > ?`」與「`difficulty > ?` 的第一組」。
+  - `sample_data` 新增 `encounter`／`difficulty`／`job` 欄位，部分索引 `sample_data_excluded_combo` 取代 `sample_data_excluded`。預處理寫入死亡或報告不公開的記號時一併寫入這三欄。`refreshSamples()` 每組只讀這一組的排除記號，平均約 20 列。
+  - 預估一天少讀約 48 萬列。
+- **正式資料庫的遷移**（部署 Worker 之前；舊版 Worker 不寫新欄位，但不受影響）：
+  1. 依序加欄位：
+     - `ALTER TABLE sample_data ADD COLUMN encounter INTEGER`
+     - `ALTER TABLE sample_data ADD COLUMN difficulty INTEGER`
+     - `ALTER TABLE sample_data ADD COLUMN job TEXT`
+  2. 以 parses 補上舊列：`UPDATE sample_data SET (encounter, difficulty, job) = (SELECT p.encounter, p.difficulty, p.job FROM parses p WHERE p.report = sample_data.report AND p.fight = sample_data.fight AND p.actor = sample_data.actor)`。全部約 6,600 列，寫入在每日 10 萬列以內。
+  3. 套用 `schema.sql`，建立新索引。
+  4. `DROP INDEX sample_data_excluded`。
+  - 補完前就部署的話，舊的排除記號查不到，已排除的擊殺可能被重新選為樣本。
+
 ### 2026-10-26 戰鬥選單只列零式與絕境戰（`src/fflogs/encounters.ts`）
 - `isSupportedFight()`：`difficulty === 101`（零式）或 encounter ID 在 `ULTIMATE_ENCOUNTERS`。絕境戰的難度與一般副本同為 100，只能依 ID；7.x 的 FFLogs 把歷代絕境戰放在同一區域、ID 連號，2026-10-26 經 Worker `/reports` 以實際報告確認：UCoB 1073、UwU 1074、TEA 1075、DSR 1076、TOP 1077、FRU 1079（報告代碼見程式註解）。換資料片時 FFLogs 會給新 ID，要更新清單。
 - `resolveSelection()`：我的日誌只列 `isSupportedFight` 的戰鬥（參考日誌本來就只列同一個 Boss）；沒有時說明「這份報告沒有零式或絕境戰」；連結指定的戰鬥存在但不在選單中時說明「不是零式或絕境戰」、不自動改選。
