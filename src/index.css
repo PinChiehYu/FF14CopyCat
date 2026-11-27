@@ -1660,12 +1660,14 @@ h3 {
 }
 
 /* 穿插過多：時間｜穿插的能力技圖示｜個數｜GCD 晚幾秒 */
+/* 圖示欄可縮小（minmax(0, auto)），能力技多到放不下時圖示換行，不撐出橫向捲動 */
 .lost-list.weave-list li {
-  grid-template-columns: 5em auto 5.5em 1fr;
+  grid-template-columns: 5em minmax(0, auto) 5.5em 1fr;
 }
 
 .weave-icons {
   display: inline-flex;
+  flex-wrap: wrap;
   gap: 2px;
 }
 
@@ -2856,7 +2858,7 @@ h3 {
 
   /* 穿插過多：圖示縮小、欄距縮短，四個能力技也放得進一行 */
   .lost-list.weave-list li {
-    grid-template-columns: 4.2em auto auto 1fr;
+    grid-template-columns: 4.2em minmax(0, auto) auto 1fr;
     gap: 6px;
   }
 
