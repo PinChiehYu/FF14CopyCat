@@ -158,6 +158,11 @@ function useAbilityNames(mine: SideData, reference: SideData | null): Map<number
   return names
 }
 
+/** 時間差（秒）取到小數一位；接近 0 的負數不顯示成「-0.0」 */
+function driftSeconds(seconds: number): string {
+  return (Math.round(seconds * 10) / 10 || 0).toFixed(1)
+}
+
 function sidePatch(s: Selection): GamePatch {
   return patchAt(s.report.startTime + s.fight.startTime)
 }
@@ -956,7 +961,7 @@ function Loaded({
       <p className="hint">
         時間軸以 Boss 技能對齊：錨點 {alignment.anchors.length} 個
         {drifts.length > 0 &&
-          `，參考相對於我的時間差 ${Math.min(...drifts).toFixed(1)} ～ ${Math.max(...drifts).toFixed(1)} 秒`}
+          `，參考相對於我的時間差 ${driftSeconds(Math.min(...drifts))} ～ ${driftSeconds(Math.max(...drifts))} 秒`}
         {pushes.length > 0 && (
           <>
             ；推進差距：
