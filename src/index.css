@@ -1423,14 +1423,14 @@ button:disabled {
   color: var(--error);
 }
 
-/* 開打前：對方沒有的效果 */
-.prepull-name {
-  white-space: nowrap;
-}
-
-/* 以「／」連接的多個名稱：只在名稱之間換行 */
+/* 開打前的效果名稱、以「／」連接的多個名稱：盡量只在名稱之間換行。
+   inline-block＋max-width：放得下時整個名稱換到下一行；單一名稱比整格還寬（例如繁中名稱查不到時的英文
+   「Grand Impact Ready」）才在名稱內換行，不撐出橫向捲動 */
+.prepull-name,
 .name-part {
-  white-space: nowrap;
+  display: inline-block;
+  max-width: 100%;
+  overflow-wrap: anywhere;
 }
 
 .prepull-only {

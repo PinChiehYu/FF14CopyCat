@@ -310,10 +310,11 @@ function SummaryTable({
         // 只在名稱之間換行（「自生II」不拆成兩行）
         const names = (ids: number[], className: string) => (
           <span>
+            {/* 頓號跟在前一個名稱後面，換行時不會出現在行首 */}
             {ids.map((id, i) => (
-              <span key={id}>
-                {i > 0 && '、'}
-                <span className={className}>{abilityName(id)}</span>
+              <span key={id} className={className}>
+                {abilityName(id)}
+                {i < ids.length - 1 && '、'}
               </span>
             ))}
           </span>
